@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'model.dart';
 import 'platform.dart';
 import 'version.dart';
 
@@ -88,9 +89,8 @@ class CortextAssets {
       final archivePath = p.join(tmp.path, 'cortext-assets-$version.tar.gz');
       _download(url, archivePath);
       final wantSha = _resolveSha256(version, url);
-      final gotSha = _fileSha256(archivePath);
-      if (wantSha.isNotEmpty &&
-          wantSha.toLowerCase() != gotSha.toLowerCase()) {
+      final gotSha = fileSha256(archivePath);
+      if (wantSha.isNotEmpty && wantSha.toLowerCase() != gotSha.toLowerCase()) {
         throw StateError(
           'cortext assets checksum mismatch: got $gotSha want $wantSha',
         );
@@ -125,31 +125,27 @@ class CortextAssets {
     if (env != null && env.isNotEmpty) {
       return p.join(p.normalize(p.absolute(env)), version);
     }
-    return p.join(_userCacheBase(), 'augmem', 'cortext', 'assets', version);
+    return p.join(userCacheBase(), 'augmem', 'cortext', 'assets', version);
   }
 
-  static String _userCacheBase() {
+  /// Platform-conventional user cache parent directory.
+  static String userCacheBase([Map<String, String>? environment]) {
+    final env = environment ?? Platform.environment;
     if (Platform.isWindows) {
-      final local =
-          Platform.environment['LOCALAPPDATA'] ??
-          Platform.environment['APPDATA'];
+      final local = env['LOCALAPPDATA'] ?? env['APPDATA'];
       if (local != null && local.isNotEmpty) {
         return local;
       }
-      return p.join(Platform.environment['USERPROFILE'] ?? '.', 'AppData', 'Local');
+      return p.join(env['USERPROFILE'] ?? '.', 'AppData', 'Local');
     }
     if (Platform.isMacOS) {
-      return p.join(
-        Platform.environment['HOME'] ?? Directory.current.path,
-        'Library',
-        'Caches',
-      );
+      return p.join(env['HOME'] ?? Directory.current.path, 'Library', 'Caches');
     }
-    final xdg = Platform.environment['XDG_CACHE_HOME'];
+    final xdg = env['XDG_CACHE_HOME'];
     if (xdg != null && xdg.isNotEmpty) {
       return xdg;
     }
-    return p.join(Platform.environment['HOME'] ?? Directory.current.path, '.cache');
+    return p.join(env['HOME'] ?? Directory.current.path, '.cache');
   }
 
   static String? _validateRoot(String root) {
@@ -170,7 +166,12 @@ class CortextAssets {
 
   static void _download(String url, String dest) {
     Directory(p.dirname(dest)).createSync(recursive: true);
-    final result = Process.runSync('curl', ['-fsSL', '-o', dest, url], runInShell: false);
+    final result = Process.runSync('curl', [
+      '-fsSL',
+      '-o',
+      dest,
+      url,
+    ], runInShell: false);
     if (result.exitCode != 0) {
       final err = (result.stderr as String).trim();
       throw StateError(
@@ -185,7 +186,10 @@ class CortextAssets {
       return override.toLowerCase();
     }
     final sumUrl = '$archiveUrl.sha256';
-    final tmp = p.join(Directory.systemTemp.path, 'cortext-assets-$version.sha256');
+    final tmp = p.join(
+      Directory.systemTemp.path,
+      'cortext-assets-$version.sha256',
+    );
     _download(sumUrl, tmp);
     final line = File(tmp).readAsStringSync().trim();
     if (line.isEmpty) {
@@ -199,41 +203,14 @@ class CortextAssets {
     return sum;
   }
 
-  static String _fileSha256(String path) {
-    // Prefer shasum/sha256sum for large archives without pulling crypto deps.
-    if (Platform.isWindows) {
-      final r = Process.runSync('certutil', ['-hashfile', path, 'SHA256']);
-      if (r.exitCode == 0) {
-        final lines = (r.stdout as String).split('\n');
-        for (final line in lines) {
-          final t = line.trim().toLowerCase().replaceAll(' ', '');
-          if (RegExp(r'^[0-9a-f]{64}$').hasMatch(t)) {
-            return t;
-          }
-        }
-      }
-    } else {
-      ProcessResult r;
-      if (Platform.isMacOS) {
-        r = Process.runSync('shasum', ['-a', '256', path]);
-      } else {
-        r = Process.runSync('sha256sum', [path]);
-      }
-      if (r.exitCode == 0) {
-        final out = (r.stdout as String).trim().split(RegExp(r'\s+')).first;
-        return out.toLowerCase();
-      }
-    }
-    throw StateError('could not hash $path');
-  }
-
   static void _extractTarGz(String archive, String dest) {
     Directory(dest).createSync(recursive: true);
-    final result = Process.runSync(
-      'tar',
-      ['-xzf', archive, '-C', dest],
-      runInShell: false,
-    );
+    final result = Process.runSync('tar', [
+      '-xzf',
+      archive,
+      '-C',
+      dest,
+    ], runInShell: false);
     if (result.exitCode != 0) {
       final err = (result.stderr as String).trim();
       throw StateError(
@@ -279,9 +256,13 @@ Map<String, Object?> assetsDebugInfo() {
       'CORTEXT_LIBRARY_PATH': Platform.environment['CORTEXT_LIBRARY_PATH'],
       'CORTEXT_ASSETS_DIR': Platform.environment['CORTEXT_ASSETS_DIR'],
       'CORTEXT_ASSETS_VERSION': Platform.environment['CORTEXT_ASSETS_VERSION'],
-      'CORTEXT_AIST_MODEL_PATH':
-          Platform.environment['CORTEXT_AIST_MODEL_PATH'],
-      'CORTEXT_LI_MODEL_PATH': Platform.environment['CORTEXT_LI_MODEL_PATH'],
+      'CORTEXT_MODEL_DIR': Platform.environment['CORTEXT_MODEL_DIR'],
+      'CORTEXT_MODEL_CACHE_DIR':
+          Platform.environment['CORTEXT_MODEL_CACHE_DIR'],
+      'CORTEXT_GEMMA2_MODEL_PATH':
+          Platform.environment['CORTEXT_GEMMA2_MODEL_PATH'],
+      'CORTEXT_GEMMA2_MMPROJ_PATH':
+          Platform.environment['CORTEXT_GEMMA2_MMPROJ_PATH'],
     },
   };
 }

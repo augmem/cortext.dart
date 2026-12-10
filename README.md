@@ -8,7 +8,8 @@ This repository is the language-binding home for Dart — the sibling of
 [`cortext.ts`](https://github.com/augmem/cortext.ts). It publishes the
 [pub.dev](https://pub.dev) package **`cortext`**.
 
-Binding **2.0.0** tracks engine assets **v2.0.0**.
+Binding **3.0.0** tracks engine assets **v3.0.0** (EmbeddingGemma-2 Q8_0 +
+multimodal projector, 512-dim default embeddings).
 
 ## Install
 
@@ -16,7 +17,7 @@ Binding **2.0.0** tracks engine assets **v2.0.0**.
 dart pub add cortext
 # or in pubspec.yaml:
 # dependencies:
-#   cortext: ^2.0.0
+#   cortext: ^3.0.0
 ```
 
 Dart SDK **3.5+**. Desktop/server targets:
@@ -28,7 +29,6 @@ Dart SDK **3.5+**. Desktop/server targets:
 | `macos-x86_64` | `libcortext.dylib` |
 | `macos-aarch64`| `libcortext.dylib` |
 | `windows-x86_64` | `cortext.dll`    |
-| `windows-aarch64`| `cortext.dll`    |
 
 Natives are **not** committed to git. On first use the package resolves them
 from (in order):
@@ -153,7 +153,8 @@ Null or empty media stores the text itself.
 | `Cortext` | Engine handle (`processText`, `processTextWithMedia`, `embedText`, audio/image, `consolidate`, `flush`, `reset`, `close`) |
 | `Config`, `Media`, `ProcessOptions`, `Retention` | Configuration types (`ProcessOptions`: `includeEmbedding`, `retention`, `evidenceBudgetBytes`, `referenceTime`, `asOf`) |
 | `mediaEvidenceBytes` | Evidence charge of one non-text payload (480) |
-| `findAistModelPath()`, `findLiModelPath()` | On-disk AIST model and reranker resolution |
+| `findGemma2ModelPath()`, `findGemma2MmprojPath()` | On-disk EmbeddingGemma-2 GGUF and `mmproj` resolution |
+| `materializeModels()`, `materializeModel()` | Streaming 48 MiB shard reassembly with SHA-256 verification (`augmem.cortext.models.v2`) |
 | `CortextLibrary` | Low-level dynamic library open + `version` / `lastError` |
 | `CortextAssets.ensure()` | Download/unpack release assets (sync) |
 | `platformTag()`, `packageVersion`, `defaultAssetsVersion` | Platform / version helpers |
@@ -174,21 +175,24 @@ return boolean flags.
 | --- | --- |
 | `CORTEXT_LIBRARY_PATH` | Explicit shared library path |
 | `CORTEXT_ASSETS_DIR` | Pre-unpacked release tree (`native/` + `models/`) |
-| `CORTEXT_ASSETS_VERSION` | Release version to fetch (default `2.0.0`) |
+| `CORTEXT_ASSETS_VERSION` | Release version to fetch (default `3.0.0`) |
 | `CORTEXT_ASSETS_URL` | Override archive URL |
 | `CORTEXT_ASSETS_SHA256` | Override expected archive checksum |
 | `CORTEXT_ASSET_CACHE_DIR` | Parent cache dir for downloaded versions |
-| `CORTEXT_AIST_MODEL_PATH` | Optional explicit full AIST `.gguf` (engine-side) |
-| `CORTEXT_LI_MODEL_PATH` | Optional explicit late-interaction reranker `AIST-87M-LI.gguf` (engine-side) |
+| `CORTEXT_MODEL_DIR` | Directory containing assembled EmbeddingGemma-2 GGUFs |
+| `CORTEXT_MODEL_CACHE_DIR` | Optional cache directory for reassembled GGUF weights |
+| `CORTEXT_GEMMA2_MODEL_PATH` | Optional explicit `embeddinggemma-2-Q8_0.gguf` path |
+| `CORTEXT_GEMMA2_MMPROJ_PATH` | Optional explicit `mmproj-embeddinggemma-2-Q8_0.gguf` path |
+| `CORTEXT_GEMMA2_GPU_LAYERS` | Optional GPU offload layer count (`0` for CPU-only) |
 
-Whenever an AIST model is in use the engine also needs its late-interaction
-reranker, `AIST-87M-LI.gguf`: from `CORTEXT_LI_MODEL_PATH`, else beside the
-AIST model, else the copy linked into the native library; otherwise creating
-an engine fails. When the binding finds a full AIST GGUF on disk
-(`CORTEXT_ASSETS_DIR`, the release assets cache, or a sibling engine checkout)
-it pins `CORTEXT_AIST_MODEL_PATH` for `cortext_create`, and pins
-`CORTEXT_LI_MODEL_PATH` to the reranker found the same way
-(`findLiModelPath()`), unless you set either yourself.
+Release native shared libraries in `cortext-assets-3.0.0.tar.gz` do not embed
+weights. On engine creation, when `CORTEXT_GEMMA2_MODEL_PATH` is unset, the
+binding locates assembled GGUFs (`CORTEXT_MODEL_DIR`, `CORTEXT_MODEL_CACHE_DIR`,
+`CORTEXT_ASSETS_DIR`, user cache, or sibling engine checkouts) or automatically
+reassembles the verified 48 MiB shards from `models/manifest.json`
+(`augmem.cortext.models.v2`) via `materializeModels()`, then pins
+`CORTEXT_GEMMA2_MODEL_PATH` and `CORTEXT_GEMMA2_MMPROJ_PATH` for
+`cortext_create_with_config`. Explicit pins are never overwritten.
 
 ## Develop
 
@@ -197,11 +201,11 @@ git clone https://github.com/augmem/cortext.dart.git
 cd cortext.dart
 dart pub get
 
-# Option A: fetch release natives
+# Option A: fetch release natives + EmbeddingGemma-2 shards
 ./scripts/fetch_assets.sh
-export CORTEXT_ASSETS_DIR="$HOME/Library/Caches/augmem/cortext/assets/2.0.0"  # macOS default
+export CORTEXT_ASSETS_DIR="$HOME/Library/Caches/augmem/cortext/assets/3.0.0"  # macOS default
 
-# Option B: monorepo engine checkout at ../cortext with ffi-release build
+# Option B: monorepo engine checkout at ../cortext.cpp with ffi-release build
 
 dart test
 dart analyze
@@ -212,7 +216,7 @@ dart analyze
 Requires a local [augmem/cortext.cpp](https://github.com/augmem/cortext.cpp) checkout:
 
 ```bash
-# from cortext.dart with ../cortext present
+# from cortext.dart with ../cortext.cpp present
 dart run ffigen --config ffigen.yaml
 dart format --language-version=latest lib/src/cortext_bindings.dart
 ```
@@ -221,8 +225,7 @@ To test against a local engine build, point the overrides at it:
 
 ```bash
 CORTEXT_LIBRARY_PATH=/path/to/libcortext.dylib \
-CORTEXT_ASSETS_DIR=/path/to/models \
-CORTEXT_LI_MODEL_PATH=/path/to/models/AIST-87M-GGUF/AIST-87M-LI.gguf \
+CORTEXT_MODEL_DIR=/path/to/embeddinggemma-2-GGUF \
 dart test
 ```
 
@@ -245,7 +248,7 @@ cortext.dart/
 ```bash
 # 1) Bump version in pubspec.yaml + CHANGELOG.md + lib/src/version.dart
 # 2) dart pub get && dart analyze && dart test
-# 3) git tag v2.0.0 && git push origin v2.0.0
+# 3) git tag v3.0.0 && git push origin v3.0.0
 # 4) dart pub publish
 ```
 

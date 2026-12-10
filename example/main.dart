@@ -14,7 +14,7 @@ void main() {
     );
     print('consolidation_state=${ctx['consolidation_state']}');
     final emb = memory.embedText('embed without storing');
-    print('embedding length=${emb.length}');
+    print('embedding length=${emb.length} (expected 512)');
   } finally {
     memory.flush();
     memory.close();

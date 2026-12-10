@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:cortext/cortext.dart';
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -35,10 +36,21 @@ void main() {
         }),
         isTrue,
       );
+      expect(
+        paths.any((p) {
+          final n = p.replaceAll(r'\', '/');
+          return n.contains('cortext.cpp/build/ffi-release') &&
+              n.endsWith(name);
+        }),
+        isTrue,
+        reason: 'expected ../cortext.cpp candidate among $paths',
+      );
     });
 
     test('platformTag is a supported release target on desktop hosts', () {
       final tag = platformTag();
+      expect(supportedNativeTargets, hasLength(5));
+      expect(supportedNativeTargets, isNot(contains('windows-aarch64')));
       expect(supportedNativeTargets.contains(tag), isTrue, reason: 'tag=$tag');
     });
   });
@@ -76,14 +88,31 @@ void main() {
       ], contains(ctx['consolidation_state']));
     });
 
-    test('durable process then embedText', () {
+    test('durable process then embedText returns 512-dim embedding', () {
       engine!.processText(
         'Bailey likes tennis balls.',
         'chat/main',
         const ProcessOptions(retention: Retention.durable),
       );
       final emb = engine!.embedText('embed without storing');
-      expect(emb, isNotEmpty);
+      expect(emb, hasLength(512));
+    });
+
+    test('explicit v3 Config initializes engine cleanly', () {
+      final configured = Cortext(
+        dbPath: ':memory:',
+        config: const Config(
+          focus: 0.6,
+          sensitivity: 0.4,
+          stability: 0.7,
+          affectInterrupt: false,
+          signalFilterAudioEnabled: true,
+          signalFilterImageEnabled: true,
+          signalFilterTextEnabled: false,
+        ),
+      );
+      addTearDown(configured.close);
+      expect(configured.embedText('config probe'), hasLength(512));
     });
 
     test('flush and reset succeed', () {
@@ -398,7 +427,8 @@ void main() {
       final engine = Cortext(dbPath: p.join(dir.path, 'standing.db'));
       addTearDown(engine.close);
       const durable = ProcessOptions(retention: Retention.durable);
-      const directive = 'Always reply in British English.';
+      const directive =
+          'From now on, always reply in British English and keep answers concise.';
       final write = engine.processText(directive, 'chat/rules', durable);
       expect(write['standing_memory'], isEmpty);
       engine.processText(
@@ -599,96 +629,446 @@ void main() {
     });
   });
 
-  group('late-interaction model resolution', () {
+  group('EmbeddingGemma-2 model resolution and shard reassembly', () {
     late Directory dir;
 
     setUp(() {
-      dir = Directory.systemTemp.createTempSync('cortext_li_');
+      dir = Directory.systemTemp.createTempSync('cortext_gemma2_');
     });
 
     tearDown(() => dir.deleteSync(recursive: true));
 
-    File writeModel(String path, int bytes) {
+    File writeBytes(String path, List<int> bytes) {
       final file = File(path)..createSync(recursive: true);
-      file.writeAsBytesSync(Uint8List(bytes));
+      file.writeAsBytesSync(bytes);
       return file;
     }
 
-    test('CORTEXT_LI_MODEL_PATH wins when it exists', () {
-      final li = writeModel(p.join(dir.path, 'custom', 'li.gguf'), 8192);
+    File writeSyntheticModel(String path, {int bytes = 1024 * 1024}) =>
+        writeBytes(path, Uint8List(bytes));
+
+    Directory buildSyntheticAssetsTree({
+      required List<List<int>> modelChunks,
+      required List<List<int>> mmprojChunks,
+      String schema = modelsManifestSchema,
+      String? overrideChunkSha,
+      int? overrideChunkSize,
+      String? overrideModelSha,
+      String? overrideModelFilename,
+    }) {
+      final root = Directory(p.join(dir.path, 'assets'))
+        ..createSync(recursive: true);
+      final modelsDir = Directory(p.join(root.path, 'models'))
+        ..createSync(recursive: true);
+
+      Map<String, Object?> writeAsset({
+        required String filename,
+        required String role,
+        required List<String> requiredFor,
+        required List<List<int>> chunks,
+        String? chunkShaOverride,
+        int? chunkSizeOverride,
+        String? totalShaOverride,
+      }) {
+        final full = BytesBuilder();
+        final chunkEntries = <Map<String, Object?>>[];
+        final baseName = p.basename(filename);
+        for (var i = 0; i < chunks.length; i++) {
+          final data = chunks[i];
+          full.add(data);
+          final suffix = i.toString().padLeft(3, '0');
+          final relChunk = '$gemma2ModelDirName/chunks/$baseName.part-$suffix';
+          writeBytes(
+            p.joinAll(<String>[modelsDir.path, ...relChunk.split('/')]),
+            data,
+          );
+          chunkEntries.add(<String, Object?>{
+            'filename': relChunk,
+            'size': i == 0 && chunkSizeOverride != null
+                ? chunkSizeOverride
+                : data.length,
+            'sha256': i == 0 && chunkShaOverride != null
+                ? chunkShaOverride
+                : sha256.convert(data).toString(),
+          });
+        }
+        final assembled = full.takeBytes();
+        return <String, Object?>{
+          'filename': filename,
+          'role': role,
+          'required_for': requiredFor,
+          'size': assembled.length,
+          'sha256': totalShaOverride ?? sha256.convert(assembled).toString(),
+          'chunks': chunkEntries,
+        };
+      }
+
+      final manifest = <String, Object?>{
+        'schema': schema,
+        'cortext_version': '3.0.0',
+        'model_family': 'embeddinggemma-2',
+        'chunk_size_bytes': 50331648,
+        'assets': <Map<String, Object?>>[
+          writeAsset(
+            filename: overrideModelFilename ?? gemma2ModelRelativePath,
+            role: 'text_backbone',
+            requiredFor: const <String>['text', 'image', 'audio'],
+            chunks: modelChunks,
+            chunkShaOverride: overrideChunkSha,
+            chunkSizeOverride: overrideChunkSize,
+            totalShaOverride: overrideModelSha,
+          ),
+          writeAsset(
+            filename: gemma2MmprojRelativePath,
+            role: 'multimodal_projector',
+            requiredFor: const <String>['image', 'audio'],
+            chunks: mmprojChunks,
+          ),
+        ],
+      };
+      File(
+        p.join(modelsDir.path, 'manifest.json'),
+      ).writeAsStringSync(jsonEncode(manifest));
+      return root;
+    }
+
+    test('CORTEXT_GEMMA2_MODEL_PATH wins when it exists', () {
+      final model = writeBytes(p.join(dir.path, 'custom', 'model.gguf'), [
+        1,
+        2,
+        3,
+        4,
+      ]);
       expect(
-        findLiModelPath(environment: {'CORTEXT_LI_MODEL_PATH': li.path}),
-        li.path,
+        findGemma2ModelPath(environment: {gemma2ModelPathEnv: model.path}),
+        model.absolute.path,
       );
     });
 
-    test('a CORTEXT_LI_MODEL_PATH that does not exist resolves to null', () {
-      writeModel(
-        p.join(dir.path, 'models', 'AIST-87M-GGUF', liModelFileName),
-        8192,
-      );
+    test('a missing CORTEXT_GEMMA2_MODEL_PATH resolves to null', () {
+      writeSyntheticModel(p.join(dir.path, gemma2ModelFileName));
       expect(
-        findLiModelPath(
+        findGemma2ModelPath(
           environment: {
-            'CORTEXT_LI_MODEL_PATH': p.join(dir.path, 'missing.gguf'),
-            'CORTEXT_ASSETS_DIR': dir.path,
+            gemma2ModelPathEnv: p.join(dir.path, 'missing.gguf'),
+            modelDirEnv: dir.path,
           },
         ),
         isNull,
       );
     });
 
-    test('resolves the reranker beside the AIST model', () {
-      final aist = p.join(dir.path, 'gguf', 'AIST-87M_q8_0.gguf');
-      writeModel(aist, 8192);
-      final li = writeModel(p.join(dir.path, 'gguf', liModelFileName), 8192);
-      expect(
-        findLiModelPath(aistModelPath: aist, environment: const {}),
-        li.path,
+    test('resolves model and mmproj from CORTEXT_MODEL_DIR', () {
+      final model = writeSyntheticModel(
+        p.join(dir.path, 'models_flat', gemma2ModelFileName),
       );
+      final mmproj = writeSyntheticModel(
+        p.join(dir.path, 'models_flat', gemma2MmprojFileName),
+      );
+      final env = {modelDirEnv: p.join(dir.path, 'models_flat')};
+      expect(findGemma2ModelPath(environment: env), model.absolute.path);
+      expect(findGemma2MmprojPath(environment: env), mmproj.absolute.path);
     });
 
-    test('resolves the reranker from an assets tree', () {
-      final li = writeModel(
-        p.join(dir.path, 'models', 'AIST-87M-GGUF', liModelFileName),
-        8192,
+    test(
+      'CORTEXT_GEMMA2_MMPROJ_PATH wins when present and returns null when missing',
+      () {
+        final mmproj = writeBytes(p.join(dir.path, 'custom', 'mmproj.gguf'), [
+          5,
+          6,
+          7,
+        ]);
+        expect(
+          findGemma2MmprojPath(environment: {gemma2MmprojPathEnv: mmproj.path}),
+          mmproj.absolute.path,
+        );
+        writeSyntheticModel(
+          p.join(dir.path, 'models', gemma2ModelDirName, gemma2MmprojFileName),
+        );
+        expect(
+          findGemma2MmprojPath(
+            environment: {
+              gemma2MmprojPathEnv: p.join(dir.path, 'missing-mmproj.gguf'),
+              'CORTEXT_ASSETS_DIR': dir.path,
+            },
+          ),
+          isNull,
+        );
+      },
+    );
+
+    test('resolves sibling mmproj beside modelPath and from assets tree', () {
+      final model = writeSyntheticModel(
+        p.join(dir.path, 'gguf', gemma2ModelFileName),
+      );
+      final siblingMmproj = writeSyntheticModel(
+        p.join(dir.path, 'gguf', gemma2MmprojFileName),
       );
       expect(
-        findLiModelPath(environment: {'CORTEXT_ASSETS_DIR': dir.path}),
-        li.absolute.path,
+        findGemma2MmprojPath(modelPath: model.path, environment: const {}),
+        siblingMmproj.absolute.path,
+      );
+
+      final assetsModel = writeSyntheticModel(
+        p.join(
+          dir.path,
+          'tree',
+          'models',
+          gemma2ModelDirName,
+          gemma2ModelFileName,
+        ),
+      );
+      final assetsMmproj = writeSyntheticModel(
+        p.join(
+          dir.path,
+          'tree',
+          'models',
+          gemma2ModelDirName,
+          gemma2MmprojFileName,
+        ),
+      );
+      final assetsEnv = {'CORTEXT_ASSETS_DIR': p.join(dir.path, 'tree')};
+      expect(
+        findGemma2ModelPath(environment: assetsEnv),
+        assetsModel.absolute.path,
+      );
+      expect(
+        findGemma2MmprojPath(environment: assetsEnv),
+        assetsMmproj.absolute.path,
       );
     });
 
     test(
-      'a missing pinned reranker fails engine creation',
+      'materializeModels reassembles chunks, verifies checksums, and caches',
+      () {
+        final modelChunks = <List<int>>[
+          utf8.encode('gemma2-header-'),
+          utf8.encode('chunk-one-'),
+          utf8.encode('chunk-two'),
+        ];
+        final mmprojChunks = <List<int>>[
+          utf8.encode('mmproj-part-0-'),
+          utf8.encode('mmproj-part-1'),
+        ];
+        final root = buildSyntheticAssetsTree(
+          modelChunks: modelChunks,
+          mmprojChunks: mmprojChunks,
+        );
+        final outDir = Directory(p.join(dir.path, 'out'))..createSync();
+
+        final result = materializeModels(
+          assetsRoot: root.path,
+          outputDir: outDir.path,
+        );
+
+        expect(File(result.modelPath).existsSync(), isTrue);
+        expect(result.mmprojPath, isNotNull);
+        expect(File(result.mmprojPath!).existsSync(), isTrue);
+        expect(
+          File(result.modelPath).readAsStringSync(),
+          'gemma2-header-chunk-one-chunk-two',
+        );
+        expect(
+          File(result.mmprojPath!).readAsStringSync(),
+          'mmproj-part-0-mmproj-part-1',
+        );
+        // No leftover .tmp files in output directory.
+        final modelDirEntries = Directory(
+          p.dirname(result.modelPath),
+        ).listSync().map((e) => p.basename(e.path)).toList();
+        expect(modelDirEntries.where((n) => n.contains('.tmp.')), isEmpty);
+
+        // Re-calling with verifyExisting succeeds and reuses assembled files.
+        final second = materializeModels(
+          assetsRoot: root.path,
+          outputDir: outDir.path,
+          verifyExisting: true,
+        );
+        expect(second.modelPath, result.modelPath);
+        expect(second.mmprojPath, result.mmprojPath);
+      },
+    );
+
+    test(
+      'materializeModels rejects corrupt chunk sha256 without leaving files',
+      () {
+        final root = buildSyntheticAssetsTree(
+          modelChunks: [utf8.encode('part-a'), utf8.encode('part-b')],
+          mmprojChunks: [utf8.encode('mm')],
+          overrideChunkSha: '0' * 64,
+        );
+        final outDir = Directory(p.join(dir.path, 'out-bad-sha'))..createSync();
+
+        expect(
+          () =>
+              materializeModels(assetsRoot: root.path, outputDir: outDir.path),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('chunk sha256 mismatch'),
+            ),
+          ),
+        );
+        expect(
+          File(
+            p.joinAll(<String>[
+              outDir.path,
+              ...gemma2ModelRelativePath.split('/'),
+            ]),
+          ).existsSync(),
+          isFalse,
+        );
+      },
+    );
+
+    test('materializeModels rejects chunk size mismatch', () {
+      final root = buildSyntheticAssetsTree(
+        modelChunks: [utf8.encode('part-a')],
+        mmprojChunks: [utf8.encode('mm')],
+        overrideChunkSize: 999,
+      );
+      final outDir = Directory(p.join(dir.path, 'out-bad-size'))..createSync();
+
+      expect(
+        () => materializeModels(assetsRoot: root.path, outputDir: outDir.path),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('chunk size mismatch'),
+          ),
+        ),
+      );
+    });
+
+    test(
+      'materializeModels rejects assembled sha256 mismatch and bad schema',
+      () {
+        final badTotalRoot = buildSyntheticAssetsTree(
+          modelChunks: [utf8.encode('part-a')],
+          mmprojChunks: [utf8.encode('mm')],
+          overrideModelSha: 'f' * 64,
+        );
+        expect(
+          () => materializeModels(
+            assetsRoot: badTotalRoot.path,
+            outputDir: p.join(dir.path, 'out-bad-total'),
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('assembled model sha256 mismatch'),
+            ),
+          ),
+        );
+
+        final badSchemaRoot = buildSyntheticAssetsTree(
+          modelChunks: [utf8.encode('part-a')],
+          mmprojChunks: [utf8.encode('mm')],
+          schema: 'augmem.cortext.models.v1',
+        );
+        expect(
+          () => materializeModels(
+            assetsRoot: badSchemaRoot.path,
+            outputDir: p.join(dir.path, 'out-bad-schema'),
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('unsupported models manifest schema'),
+            ),
+          ),
+        );
+      },
+    );
+
+    test('materializeModels rejects path traversal filenames', () {
+      final root = buildSyntheticAssetsTree(
+        modelChunks: [utf8.encode('part-a')],
+        mmprojChunks: [utf8.encode('mm')],
+        overrideModelFilename: '../escape.gguf',
+      );
+      expect(
+        () => materializeModels(
+          assetsRoot: root.path,
+          outputDir: p.join(dir.path, 'out-escape'),
+        ),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('unsafe relative path'),
+          ),
+        ),
+      );
+    });
+
+    test(
+      'a missing pinned CORTEXT_GEMMA2_MODEL_PATH fails engine creation',
       () async {
         final result = await Process.run(
           Platform.resolvedExecutable,
           ['run', p.join('test', 'support', 'create_engine.dart')],
           environment: {
-            'CORTEXT_LI_MODEL_PATH': p.join(
+            gemma2ModelPathEnv: p.join(
               dir.path,
               'missing',
-              liModelFileName,
+              gemma2ModelFileName,
             ),
           },
         );
         expect(result.exitCode, 3, reason: '${result.stdout}${result.stderr}');
-        expect(result.stderr, contains('late-interaction model not found'));
+        expect(
+          result.stderr,
+          contains('CORTEXT_GEMMA2_MODEL_PATH points to a missing file'),
+        );
       },
       timeout: const Timeout(Duration(minutes: 3)),
     );
 
-    test('the test environment resolves AIST and its reranker', () {
-      final aist = findAistModelPath();
-      final li = findLiModelPath(aistModelPath: aist);
-      if (aist != null) {
-        expect(li, isNotNull, reason: 'AIST at $aist needs AIST-87M-LI.gguf');
-      }
-      final engine = Cortext(dbPath: ':memory:');
-      addTearDown(engine.close);
-      expect(engine.embedText('reranker smoke'), isNotEmpty);
-    });
+    test(
+      'a missing pinned CORTEXT_GEMMA2_MMPROJ_PATH fails engine creation',
+      () async {
+        final result = await Process.run(
+          Platform.resolvedExecutable,
+          ['run', p.join('test', 'support', 'create_engine.dart')],
+          environment: {
+            gemma2MmprojPathEnv: p.join(
+              dir.path,
+              'missing',
+              gemma2MmprojFileName,
+            ),
+          },
+        );
+        expect(result.exitCode, 3, reason: '${result.stdout}${result.stderr}');
+        expect(
+          result.stderr,
+          contains('CORTEXT_GEMMA2_MMPROJ_PATH points to a missing file'),
+        );
+      },
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+
+    test(
+      'the test environment resolves EmbeddingGemma-2 and embeds at 512d',
+      () {
+        final model = findGemma2ModelPath();
+        final mmproj = findGemma2MmprojPath(modelPath: model);
+        if (model != null) {
+          expect(
+            mmproj,
+            isNotNull,
+            reason: 'model at $model should have sibling $gemma2MmprojFileName',
+          );
+        }
+        final engine = Cortext(dbPath: ':memory:');
+        addTearDown(engine.close);
+        expect(engine.embedText('gemma2 smoke'), hasLength(512));
+      },
+    );
   });
 }
 

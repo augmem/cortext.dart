@@ -6,8 +6,27 @@ library;
 
 export 'src/assets.dart' show CortextAssets, assetsRootReady, assetsDebugInfo;
 export 'src/model.dart'
-    show findAistModelPath, findLiModelPath, liModelFileName;
+    show
+        MaterializedModels,
+        findGemma2MmprojPath,
+        findGemma2ModelPath,
+        gemma2MmprojFileName,
+        gemma2MmprojPathEnv,
+        gemma2MmprojRelativePath,
+        gemma2ModelDirName,
+        gemma2ModelFileName,
+        gemma2ModelPathEnv,
+        gemma2ModelRelativePath,
+        materializeModel,
+        materializeModels,
+        modelCacheDirEnv,
+        modelDirEnv,
+        modelsManifestSchema;
 export 'src/platform.dart'
-    show platformTag, supportedNativeTargets, hostLibraryName, libraryNameForTag;
+    show
+        platformTag,
+        supportedNativeTargets,
+        hostLibraryName,
+        libraryNameForTag;
 export 'src/version.dart' show packageVersion, defaultAssetsVersion;
 export 'src/cortext_wrapper.dart';
