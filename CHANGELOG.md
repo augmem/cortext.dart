@@ -6,6 +6,50 @@ are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project aims to follow [Semantic Versioning](https://semver.org/).
 
+## [3.0.0] - 2026-12-10
+
+Requires cortext.cpp engine **v3.0.0** (EmbeddingGemma-2 Q8_0 + multimodal
+projector, 512-dim default embeddings); release assets default to
+`cortext-assets-3.0.0.tar.gz`. The major version follows the engine: the C ABI
+and model distribution contract changed.
+
+### Breaking
+
+- `Config.affectRetrieval`, `Config.reinforcementEnabled`, and
+  `Config.sequentialEdgesEnabled` (and the matching 3 `int` fields on
+  `cortext_config`, shrinking the struct from 64B to 48B on 64-bit) are removed
+  to match `cortext.cpp@v3.0.0`.
+- JSON process responses no longer include `output.threshold` or legacy memory
+  fields (`mismatch`, `surprise`, `rarity`, `drift`, `contradiction`, `utility`,
+  `periphery`, `coverage`, `valence`, `threshold_t`); `relevance`, `salience`,
+  `arousal`, and `composite_score` remain.
+- Replaced AIST/LI model helpers (`findAistModelPath`, `findLiModelPath`,
+  `liModelFileName`) and env vars (`CORTEXT_AIST_MODEL_PATH`,
+  `CORTEXT_LI_MODEL_PATH`) with EmbeddingGemma-2 helpers
+  (`findGemma2ModelPath`, `findGemma2MmprojPath`, `materializeModels`,
+  `materializeModel`) and env vars (`CORTEXT_GEMMA2_MODEL_PATH`,
+  `CORTEXT_GEMMA2_MMPROJ_PATH`, `CORTEXT_MODEL_DIR`, `CORTEXT_MODEL_CACHE_DIR`).
+- Native shared libraries in `cortext-assets-3.0.0.tar.gz` no longer embed
+  weights; `Cortext()` resolves or materializes `embeddinggemma-2-Q8_0.gguf`
+  and `mmproj-embeddinggemma-2-Q8_0.gguf` before `cortext_create_with_config`.
+- Default embedding dimension is now **512** (EmbeddingGemma-2).
+- Dropped `windows-aarch64` from `supportedNativeTargets` (5 shipping targets:
+  `linux-aarch64`, `linux-x86_64`, `macos-aarch64`, `macos-x86_64`,
+  `windows-x86_64`).
+
+### Added
+
+- Streaming 48 MiB shard reassembly (`materializeModels` / `materializeModel`)
+  reading `models/manifest.json` (`augmem.cortext.models.v2`), verifying every
+  chunk's byte size and SHA-256 plus the assembled GGUF checksum using
+  `package:crypto`, and writing atomically (`tmp -> rename`).
+- Windows C runtime environment mutation (`_putenv_s` / `_putenv` via
+  `ucrtbase.dll` / `msvcrt.dll`) in `setProcessEnv` / `unsetProcessEnv` so
+  Windows callers see resolved model paths in `cortext.dll`.
+- `../cortext.cpp` added to `CortextLibrary.candidateLibraryPaths` alongside
+  `../cortext`.
+- Regenerated `lib/src/cortext_bindings.dart` from `cortext.cpp@v3.0.0` `capi.h`.
+
 ## [2.0.0] - 2026-10-20
 
 Requires cortext.cpp engine **v2.0.0** (engine v5, per-blob content timestamps

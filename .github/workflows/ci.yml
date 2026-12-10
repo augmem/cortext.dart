@@ -51,7 +51,7 @@ jobs:
 
       - name: Fetch release assets (host native)
         env:
-          CORTEXT_ASSETS_VERSION: "2.0.0"
+          CORTEXT_ASSETS_VERSION: "3.0.0"
         run: |
           set -euo pipefail
           DEST="${RUNNER_TEMP}/cortext-assets"
@@ -59,4 +59,7 @@ jobs:
           echo "CORTEXT_ASSETS_DIR=$DEST" >> "$GITHUB_ENV"
 
       - name: Test
+        env:
+          # GitHub-hosted macOS VMs lack Metal GPU acceleration.
+          CORTEXT_GEMMA2_GPU_LAYERS: "0"
         run: dart test

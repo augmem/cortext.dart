@@ -28,9 +28,6 @@ final class Config {
     this.sensitivity = 0.5,
     this.stability = 0.5,
     this.affectInterrupt = true,
-    this.affectRetrieval = true,
-    this.reinforcementEnabled = true,
-    this.sequentialEdgesEnabled = true,
     this.signalFilterAudioEnabled = true,
     this.signalFilterImageEnabled = true,
     this.signalFilterTextEnabled = false,
@@ -40,9 +37,6 @@ final class Config {
   final double sensitivity;
   final double stability;
   final bool affectInterrupt;
-  final bool affectRetrieval;
-  final bool reinforcementEnabled;
-  final bool sequentialEdgesEnabled;
   final bool signalFilterAudioEnabled;
   final bool signalFilterImageEnabled;
   final bool signalFilterTextEnabled;
@@ -248,6 +242,8 @@ final class CortextLibrary {
 
     final engines = <String>{
       if (engineRoot != null) engineRoot,
+      for (final root in roots) p.join(root, '..', 'cortext.cpp'),
+      for (final root in roots) p.join(root, 'cortext.cpp'),
       for (final root in roots) p.join(root, '..', 'cortext'),
       for (final root in roots) p.join(root, 'cortext'),
       ..._candidateSearchRoots(),
@@ -344,12 +340,13 @@ final class Cortext {
   }) : _library = library ?? CortextLibrary.open(libraryPath: libraryPath) {
     final nativeConfig = calloc<cortext_config>();
     Pointer<Utf8>? dbPathPointer;
-    // Prefer on-disk AIST + reranker GGUFs when present (monorepo / assets).
-    // Clear after create so embedded release natives are not permanently
-    // shadowed.
+    // Resolve or materialize on-disk EmbeddingGemma-2 (+ mmproj) GGUFs when
+    // CORTEXT_GEMMA2_MODEL_PATH is not explicitly pinned by the caller.
+    // Clear any variables this call set after create so process env stays clean.
     final modelEnvSet = ensureModelEnvForCreate();
 
     try {
+      nativeConfig.ref.struct_size = sizeOf<cortext_config>();
       _library.bindings.cortext_config_init(nativeConfig);
       final configValue = config;
       if (configValue != null) {
@@ -358,11 +355,6 @@ final class Cortext {
           ..sensitivity = configValue.sensitivity
           ..stability = configValue.stability
           ..affect_interrupt = _boolToInt(configValue.affectInterrupt)
-          ..affect_retrieval = _boolToInt(configValue.affectRetrieval)
-          ..reinforcement_enabled = _boolToInt(configValue.reinforcementEnabled)
-          ..sequential_edges_enabled = _boolToInt(
-            configValue.sequentialEdgesEnabled,
-          )
           ..signal_filter_audio_enabled = _boolToInt(
             configValue.signalFilterAudioEnabled,
           )

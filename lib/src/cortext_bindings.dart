@@ -603,8 +603,10 @@ class CortextBindings {
   /// @param h Handle to a Cortext instance.
   /// @return 0 on success, 1 if invalid handle, 2 on internal error.
   ///
-  /// This replays stored embeddings through the v1 graph/label consolidation
-  /// path. Changes are buffered until cortext_flush().
+  /// Sends a maintenance signal that runs no pipeline operations: the engine
+  /// seals the epoch's sparse retrieval-route delta and recenters the route
+  /// on the active-signal centroid. Nothing is encoded. Changes are buffered
+  /// until cortext_flush().
   int cortext_consolidate(cortext_handle h) {
     return _cortext_consolidate(h);
   }
@@ -1446,15 +1448,6 @@ final class cortext_config extends ffi.Struct {
 
   @ffi.Int()
   external int affect_interrupt;
-
-  @ffi.Int()
-  external int affect_retrieval;
-
-  @ffi.Int()
-  external int reinforcement_enabled;
-
-  @ffi.Int()
-  external int sequential_edges_enabled;
 
   @ffi.Int()
   external int signal_filter_audio_enabled;
